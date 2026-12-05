@@ -19,6 +19,7 @@ export function SubmitForm(){
 function ContestSubmissionForm({id,open}:{id:string;open:boolean}){
  const catalog=useContestProblems(id,false,open),langs=useLanguages(),client=useQueryClient()
  const submission=useRef<{fingerprint:string;id:string}|undefined>(undefined)
+ const upload=useRef<{files:File[];manifest:{name:string;sha256:string}[]}|undefined>(undefined)
  const fileInput=useRef<HTMLInputElement>(null)
  const [problem,setProblem]=useState(''),[language,setLanguage]=useState(''),[entry,setEntry]=useState(''),[files,setFiles]=useState<File[]>([])
  const choose=(selected:File[])=>{
@@ -28,14 +29,18 @@ function ContestSubmissionForm({id,open}:{id:string;open:boolean}){
   if(found&&typeof found.id==='string')setLanguage(found.id)
  }
  const m=useMutation({mutationFn:async()=>{
-  const uploaded=await Promise.all(files.map(async f=>{const out=await raw<{sha256:string}>('/api/judging/source',{method:'POST',body:f,headers:{'Content-Type':'application/octet-stream'}});return {name:f.name,sha256:out.sha256}}))
+  if(upload.current?.files!==files){
+   const manifest=await Promise.all(files.map(async f=>{const out=await raw<{sha256:string}>('/api/judging/source',{method:'POST',body:f,headers:{'Content-Type':'application/octet-stream'}});return {name:f.name,sha256:out.sha256}}))
+   upload.current={files,manifest}
+  }
+  const uploaded=upload.current.manifest
   const fingerprint=JSON.stringify([id,problem,language,entry,uploaded])
   if(submission.current?.fingerprint!==fingerprint)submission.current={fingerprint,id:uuidv7()}
   const response=await api.POST('/api/judging/submissions',{body:{id:submission.current.id,contest_id:id,problem_id:problem,language_id:language,entry_point:entry||undefined,files:uploaded}})
   if(response.error?.error==='entry_point_required')
    throw new Error('这道题需要填写入口点。')
   return get(response)
- },onSuccess:async()=>{submission.current=undefined;setFiles([]);if(fileInput.current)fileInput.current.value='';await client.invalidateQueries({queryKey:['judging','submissions']})}})
+ },onSuccess:async()=>{submission.current=undefined;upload.current=undefined;setFiles([]);if(fileInput.current)fileInput.current.value='';await client.invalidateQueries({queryKey:['judging','submissions']})}})
  return <Panel title="提交代码"><ErrorInfo error={(open?catalog.error:null)||langs.error||m.error}/><form className="stack" onSubmit={e=>{e.preventDefault();if(open)m.mutate()}}>
  {!open&&<p role="status">当前未开放提交。</p>}
  <fieldset className="stack" disabled={!open}>
