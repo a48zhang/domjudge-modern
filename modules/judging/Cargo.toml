@@ -1,0 +1,21 @@
+[package]
+name = "domjudge-judging"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+identity = { path = "../identity" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
+uuid = { version = "1", features = ["serde", "v7"] }
+object_store = { version = "0.12", features = ["aws"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+utoipa.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }

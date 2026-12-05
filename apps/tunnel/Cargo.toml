@@ -1,0 +1,17 @@
+[package]
+name = "domjudge-tunnel-app"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "domjudge-tunnel"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+domjudge-tunnel = { path = "../../modules/tunnel" }
+hex = "0.4"
+iroh = "=1.6.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "signal"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"

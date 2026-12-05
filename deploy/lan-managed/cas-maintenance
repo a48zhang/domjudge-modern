@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# A single host owns the writer units, CLI gate, and dedicated loopback stores.
+[[ $# == 0 ]] || { echo "usage: cas-maintenance" >&2; exit 2; }
+[[ ${DATABASE_URL:-} =~ ^postgres(ql)?://domjudge:[^/?#@]+@127\.0\.0\.1:5432/domjudge$ &&
+    ${DOJ_S3_ENDPOINT:-} == http://127.0.0.1:39000 ]] || {
+    echo "managed CAS maintenance requires the dedicated loopback PostgreSQL and MinIO endpoints" >&2
+    exit 2
+}
+home=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+compose=(docker --host unix:///var/run/docker.sock compose --project-name domjudge-lan --project-directory "$home" --env-file "$home/.env" -f "$home/compose.yaml")
+export MINIO_BIND_IP=127.0.0.1
+
+umask 0002
+gates=${DOMJUDGE_LAN_GATE_DIR:-/var/lib/domjudge-lan/gates}
+units=(domjudge-lan-core.service domjudge-lan-runner.service)
+restore_units=()
+restore_storage=0
+exec 8>>"$gates/admission.lock"
+flock -x 8
+exec 9>>"$gates/writers.lock"
+
+restore() {
+    local rc=$?
+    trap - EXIT
+    if ((restore_storage)); then
+        if ! "${compose[@]}" up -d --pull never --no-build --force-recreate postgres minio; then
+            echo "failed to restore dedicated PostgreSQL and MinIO" >&2
+            if ((rc == 0)); then rc=1; fi
+        fi
+    fi
+    exec 9>&- 8>&-
+    if ((${#restore_units[@]})); then
+        if ! systemctl start "${restore_units[@]}"; then
+            echo "failed to restart previously running managed writer units" >&2
+            if ((rc == 0)); then rc=1; fi
+        fi
+    fi
+    exit "$rc"
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+for unit in "${units[@]}"; do
+    state=$(systemctl show --property=ActiveState --value "$unit")
+    case "$state" in
+        active|activating|reloading) restore_units+=("$unit") ;;
+    esac
+done
+systemctl stop "${units[@]}"
+# systemctl stops each managed cgroup; also wait for already admitted one-shot CLI writers.
+flock -x -w 300 9
+
+# Core/runner stop can abort I/O; retire both transport processes before opening
+# the maintenance clients. No other stack or named data volume is removed.
+restore_storage=1
+"${compose[@]}" stop --timeout 30 postgres minio
+"${compose[@]}" up -d --pull never --no-build --force-recreate postgres minio
+restore_storage=0
+
+ready=0
+for ((attempt=0; attempt<60; attempt++)); do
+    if "${compose[@]}" exec -T postgres pg_isready -U domjudge -d domjudge >/dev/null &&
+        curl --fail --silent --connect-timeout 1 --max-time 2 http://127.0.0.1:39000/minio/health/ready >/dev/null; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+((ready)) || { echo "dedicated storage did not become ready" >&2; exit 1; }
+
+cutoff=$(date -u --date='7 days ago' +'%Y-%m-%dT%H:%M:%SZ')
+"$home/domjudge-server" cas-sweep-offline "$cutoff" --writers-stopped

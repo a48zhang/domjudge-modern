@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/shared", "modules/identity", "modules/problems", "modules/contest", "modules/judging", "modules/runner", "apps/server", "apps/runner", "modules/cds", "apps/cds", "modules/tunnel", "apps/tunnel", "apps/print-agent"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "macros", "migrate"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

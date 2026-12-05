@@ -1,0 +1,18 @@
+[Unit]
+Description=DOMjudge LAN managed local runner
+After=domjudge-lan-core.service
+
+[Service]
+User=domjudge
+Group=domjudge
+CacheDirectory=domjudge-runner
+CacheDirectoryMode=0750
+EnvironmentFile=/opt/domjudge/runner.env
+WorkingDirectory=/opt/domjudge
+ExecStart=/usr/bin/env DOMJUDGE_LAN_GATE_DIR=/var/lib/domjudge-lan/gates DOJ_RUNNER_CACHE=/var/cache/domjudge-runner /opt/domjudge/lan-managed/writer /opt/domjudge/domjudge-runner
+KillMode=control-group
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[package]
+name = "domjudge-tunnel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+iroh = "=1.6.0"
+tokio = { version = "1", features = ["net", "io-util", "sync", "time", "macros", "rt-multi-thread"] }
+tracing = "0.1"
+
+[dev-dependencies]
+iroh-relay = { version = "=1.6.0", features = ["server", "test-utils"] }

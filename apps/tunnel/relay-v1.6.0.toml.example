@@ -1,0 +1,16 @@
+# iroh-relay v1.6.0. Replace the domain, contact, and endpoint IDs before use.
+# Keep the HTTPS URL identical to DOJ_RELAY_URL configured on the endpoints.
+http_bind_addr = "[::]:80"
+relay_urls = ["https://relay.example.org/"]
+access.allowlist = ["<connector-endpoint-id>", "<venue-endpoint-id>"]
+enable_quic_addr_discovery = true
+enable_metrics = false
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+hostname = ["relay.example.org"]
+cert_mode = "LetsEncrypt"
+contact = "ops@example.org"
+cert_dir = "/var/lib/domjudge-relay/acme"
+prod_tls = true

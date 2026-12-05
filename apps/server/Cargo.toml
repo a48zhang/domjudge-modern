@@ -1,0 +1,27 @@
+[package]
+name = "domjudge-server"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum = { workspace = true, features = ["multipart"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+domjudge-shared = { path = "../../crates/shared" }
+identity = { path = "../../modules/identity" }
+domjudge-problems = { path = "../../modules/problems" }
+contest = { path = "../../modules/contest" }
+domjudge-judging = { path = "../../modules/judging" }
+utoipa.workspace = true
+tower-http = { version = "0.6", features = ["fs"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sqlx.workspace = true
+uuid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+domjudge-runner = { path = "../../modules/runner" }

@@ -1,0 +1,17 @@
+[Unit]
+Description=DOMjudge LAN managed control plane
+After=docker.service
+
+[Service]
+User=domjudge
+Group=domjudge
+EnvironmentFile=/opt/domjudge/lan.env
+Environment=DOMJUDGE_WEB_DIR=/opt/domjudge/web
+WorkingDirectory=/opt/domjudge
+ExecStart=/usr/bin/env DOMJUDGE_LAN_GATE_DIR=/var/lib/domjudge-lan/gates /opt/domjudge/lan-managed/writer /opt/domjudge/domjudge-server
+KillMode=control-group
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

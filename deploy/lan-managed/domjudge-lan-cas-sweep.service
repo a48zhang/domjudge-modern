@@ -1,0 +1,10 @@
+[Unit]
+Description=DOMjudge LAN offline orphan CAS maintenance
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/domjudge/lan.env
+WorkingDirectory=/opt/domjudge
+ExecStart=/usr/bin/env DOMJUDGE_LAN_GATE_DIR=/var/lib/domjudge-lan/gates /opt/domjudge/lan-managed/cas-maintenance

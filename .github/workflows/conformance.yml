@@ -1,0 +1,36 @@
+name: Conformance
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  spec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Rust modules and NWERC historical replay
+        run: cargo test --locked --workspace
+      - name: Build the OpenAPI producer
+        run: cargo build --locked -p domjudge-server
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Check generated types and build the web app
+        working-directory: web
+        env:
+          DJ_CHECK_OPENAPI: '1'
+        run: |
+          npm run api:from-server
+          npm run build
+          npm test
+      - name: Exercise pages with the local MSW fixtures
+        working-directory: web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e

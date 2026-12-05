@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Every LAN-managed writer goes through both the startup and lifetime gates.
+umask 0002
+gates=${DOMJUDGE_LAN_GATE_DIR:-/var/lib/domjudge-lan/gates}
+exec 8>>"$gates/admission.lock"
+flock -s 8
+exec 9>>"$gates/writers.lock"
+flock -s 9
+exec 8>&-
+exec "$@"

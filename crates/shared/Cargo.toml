@@ -1,0 +1,16 @@
+[package]
+name = "domjudge-shared"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures = "0.3"
+object_store = "0.12"
+serde_json = "1"
+sqlx.workspace = true
+
+[dev-dependencies]
+object_store = { version = "0.12", features = ["aws"] }
+tokio.workspace = true

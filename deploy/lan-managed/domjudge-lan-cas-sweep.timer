@@ -1,0 +1,9 @@
+[Unit]
+Description=DOMjudge LAN weekly offline orphan CAS maintenance
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00
+Unit=domjudge-lan-cas-sweep.service
+
+[Install]
+WantedBy=timers.target
