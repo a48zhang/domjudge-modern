@@ -8,7 +8,7 @@ use axum::{
     Extension, Json, Router,
 };
 use contest::legacy_import;
-use domjudge_problems::api::PackageImports;
+use domjudge_problems::api::{ApiError, PackageImports};
 use identity::{AuthContext, Role};
 use serde::Deserialize;
 use serde_json::json;
@@ -98,16 +98,20 @@ async fn metadata(
     let data = file.ok_or_else(|| message(StatusCode::BAD_REQUEST, "Data field is missing"))?;
     let settings: Vec<CatalogItem> = serde_yaml::from_slice(&data)
         .map_err(|_| message(StatusCode::BAD_REQUEST, "Invalid problems.yaml"))?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::from(e).into_response())?;
     let mut ids = Vec::with_capacity(settings.len());
     for (ordinal, item) in settings.into_iter().enumerate() {
         let label = item.label.unwrap_or_else(|| item.id.clone());
-        let problem = state
-            .packages
-            .catalog_problem(item.id, item.name.name(), item.time_limit)
-            .await
-            .map_err(IntoResponse::into_response)?;
+        let problem =
+            PackageImports::catalog_problem(&mut tx, item.id, item.name.name(), item.time_limit)
+                .await
+                .map_err(IntoResponse::into_response)?;
         legacy_import::link(
-            &state.pool,
+            &mut tx,
             contest,
             problem,
             label,
@@ -117,6 +121,9 @@ async fn metadata(
         .await?;
         ids.push(problem);
     }
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::from(e).into_response())?;
     Ok(Json(ids))
 }
 

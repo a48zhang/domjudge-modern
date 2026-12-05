@@ -413,7 +413,7 @@ impl PackageImports {
     }
 
     pub async fn catalog_problem(
-        &self,
+        db: &mut sqlx::PgConnection,
         external_id: String,
         name: String,
         time_limit: Option<f64>,
@@ -429,7 +429,7 @@ impl PackageImports {
                 "time_limit must be a positive number of seconds".into(),
             ));
         }
-        repo::upsert_catalog(&self.0.pool, input, time_limit)
+        repo::upsert_catalog(db, input, time_limit)
             .await
             .map_err(Into::into)
     }

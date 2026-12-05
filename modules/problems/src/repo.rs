@@ -146,12 +146,12 @@ pub async fn create(pool: &PgPool, p: ProblemInput) -> Result<Problem, sqlx::Err
 }
 
 pub async fn upsert_catalog(
-    pool: &PgPool,
+    db: &mut sqlx::PgConnection,
     p: ProblemInput,
     time_limit: Option<f64>,
 ) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar("INSERT INTO problems (id, external_id, name, visibility, catalog_time_limit) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (external_id) DO UPDATE SET name=EXCLUDED.name,catalog_time_limit=EXCLUDED.catalog_time_limit RETURNING id")
-        .bind(Uuid::now_v7()).bind(p.external_id).bind(p.name).bind(p.visibility).bind(time_limit).fetch_one(pool).await
+        .bind(Uuid::now_v7()).bind(p.external_id).bind(p.name).bind(p.visibility).bind(time_limit).fetch_one(db).await
 }
 
 pub async fn catalog_time_limit(pool: &PgPool, id: Uuid) -> Result<Option<f64>, sqlx::Error> {

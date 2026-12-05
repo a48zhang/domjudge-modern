@@ -359,8 +359,8 @@ async fn put_problem(
     Ok(Json(persist_problem_link(&db, c, a).await?))
 }
 
-pub(crate) async fn persist_problem_link(
-    db: &PgPool,
+pub(crate) async fn persist_problem_link<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     c: Uuid,
     a: ContestProblemInput,
 ) -> Result<Value, Error> {

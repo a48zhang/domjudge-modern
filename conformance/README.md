@@ -148,6 +148,8 @@ DJ_PG_URL=<测试数据库地址> cargo test --locked -p domjudge-problems --tes
 
 原版 BAPCtools 2026.10.0 通过本地 PostgreSQL 与 RustFS 实测题包制作、解题统计和赛事导入。CLI 创建比赛、上传总题册、挂载题目并激活含 2.75 秒时限的题包；总题册以 `application/pdf` 原样读回。运行步骤见 [BAPCtools 验收](clients/bapctools.md)。
 
+题目元数据批量导入通过实际 HTTP 与 PostgreSQL 17 验收：合法批次按序提交题目、挂载关系和事件；末项无效时整批回滚，已有题目不被改写，也不留下新挂载或事件。
+
 
 ### CAS 盘点与停写回收
 

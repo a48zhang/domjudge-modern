@@ -31,7 +31,7 @@ pub async fn require_link(db: &PgPool, contest: Uuid, problem: Uuid) -> Result<(
 }
 
 pub async fn link(
-    db: &PgPool,
+    db: &mut sqlx::PgConnection,
     contest: Uuid,
     problem: Uuid,
     label: String,
