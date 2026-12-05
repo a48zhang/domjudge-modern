@@ -5,8 +5,8 @@ use crate::{
         accounts_tsv, basic_credentials, hash_password, password_matches, random_secret,
         token_hash, WEB_TOKEN_LIFETIME,
     },
-    repo::{self, AccountInput, Credential, Settings, SettingsUpdate, User},
-    AuthContext, Identity, IdentityError, Role,
+    repo::{self, AccountInput, Credential, PasswordChange, Settings, SettingsUpdate, User},
+    AuthContext, Identity, IdentityError, PasswordChangeDisabledError, Role,
 };
 use axum::{
     extract::{ConnectInfo, Path, Query, Request, State},
@@ -416,24 +416,27 @@ struct Password {
     new_password: String,
 }
 
-#[utoipa::path(put, path = "/api/identity/password", tag = "identity", request_body = Password, responses((status = 204), (status = 401), (status = 409)))]
+#[utoipa::path(put, path = "/api/identity/password", tag = "identity", request_body = Password, responses((status = 204), (status = 401), (status = 403, description = "Self-service password change is disabled", body = inline(PasswordChangeDisabledError)), (status = 409)))]
 async fn password(
     State(state): State<Identity>,
     Extension(auth): Extension<AuthContext>,
     Json(input): Json<Password>,
 ) -> Result<StatusCode, IdentityError> {
     let id = auth.user_id.ok_or(IdentityError::Unauthorized)?;
-    let user = repo::user_by_id(&state.pool, id)
+    let (current_hash, allowed) = repo::password_change_input(&state.pool, id)
         .await?
         .ok_or(IdentityError::Unauthorized)?;
-    if !password_matches(input.current_password, user.password_hash.clone()).await? {
+    if !allowed {
+        return Err(IdentityError::SelfPasswordChangeDisabled);
+    }
+    if !password_matches(input.current_password, current_hash.clone()).await? {
         return Err(IdentityError::Unauthorized);
     }
     let new = hash_password(input.new_password).await?;
-    if repo::change_password(&state.pool, id, id, new, Some(user.password_hash)).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(IdentityError::Conflict)
+    match repo::change_password(&state.pool, id, id, new, Some(current_hash)).await? {
+        PasswordChange::Changed => Ok(StatusCode::NO_CONTENT),
+        PasswordChange::Disabled => Err(IdentityError::SelfPasswordChangeDisabled),
+        PasswordChange::Unchanged => Err(IdentityError::Conflict),
     }
 }
 
@@ -451,7 +454,10 @@ async fn reset_password(
 ) -> Result<StatusCode, IdentityError> {
     let actor = auth.require(Role::Admin)?;
     let new = hash_password(input.new_password).await?;
-    if repo::change_password(&state.pool, actor, id, new, None).await? {
+    if matches!(
+        repo::change_password(&state.pool, actor, id, new, None).await?,
+        PasswordChange::Changed
+    ) {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(IdentityError::NotFound)

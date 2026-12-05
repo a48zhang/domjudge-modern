@@ -3715,6 +3715,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Self-service password change is disabled */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                    };
+                };
+            };
             409: {
                 headers: {
                     [name: string]: unknown;

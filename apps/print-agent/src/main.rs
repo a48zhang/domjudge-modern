@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
-use std::{env, ffi::OsString, process::Stdio, time::Duration};
+use std::{env, ffi::OsString, future::Future, process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command};
 use uuid::Uuid;
 
@@ -56,6 +56,7 @@ struct Agent {
 enum Poll {
     NoJob,
     Finished,
+    Uncertain(Uuid),
 }
 enum AgentError {
     PollTransient,
@@ -143,11 +144,7 @@ impl Agent {
         let printed = match self.printer.send(&bytes).await {
             Execution::Printed => true,
             Execution::Failed => false,
-            Execution::Uncertain => {
-                return Err(AgentError::Stop(anyhow!(
-                    "job {id} outcome is uncertain; retained as claimed for the venue operator"
-                )))
-            }
+            Execution::Uncertain => return Ok(Poll::Uncertain(id)),
         };
         self.finish(id, printed).await.map_err(AgentError::Stop)?;
         tracing::info!(job=%id, printed, "print job acknowledged");
@@ -209,12 +206,22 @@ async fn main() -> Result<()> {
         Some(_) => bail!("usage: domjudge-print-agent [--once]"),
     };
     let agent = agent_from_env()?;
-    let stopped = tokio::signal::ctrl_c();
+    run(&agent, once, tokio::signal::ctrl_c()).await
+}
+
+async fn run(agent: &Agent, once: bool, stopped: impl Future) -> Result<()> {
     tokio::pin!(stopped);
     loop {
         // Shutdown is checked between jobs; a started job finishes or is left claimed.
         let result = agent.poll_one().await;
         let delay = match result {
+            Ok(Poll::Uncertain(job)) if once => {
+                bail!("job {job} outcome is uncertain; retained as claimed for the venue operator")
+            }
+            Ok(Poll::Uncertain(job)) => {
+                tracing::warn!(%job, "print outcome is uncertain; retained as claimed for the venue operator");
+                Duration::ZERO
+            }
             Ok(_) if once => return Ok(()),
             Ok(Poll::Finished) => Duration::ZERO,
             Ok(Poll::NoJob) => Duration::from_secs(2),
@@ -297,5 +304,92 @@ mod tests {
             assert_eq!(*ack.lock().unwrap(), vec![true]);
             server.abort();
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uncertain_job_stays_claimed_while_daemon_finishes_next_job() {
+        use axum::{extract::Path, response::IntoResponse};
+        use std::collections::VecDeque;
+        use tokio::sync::oneshot;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let spooled = tmp.path().join("spooled");
+        let contest = Uuid::from_u128(1);
+        let first = Uuid::from_u128(2);
+        let second = Uuid::from_u128(3);
+        let (ack_send, ack_recv) = oneshot::channel();
+        struct QueueState {
+            pending: VecDeque<(Uuid, &'static str)>,
+            claims: Vec<Uuid>,
+            acknowledgements: Vec<(Uuid, bool)>,
+            shutdown: Option<oneshot::Sender<()>>,
+        }
+        type Queue = Arc<Mutex<QueueState>>;
+        let state = Arc::new(Mutex::new(QueueState {
+            pending: VecDeque::from([(first, "first"), (second, "second")]),
+            claims: Vec::new(),
+            acknowledgements: Vec::new(),
+            shutdown: Some(ack_send),
+        }));
+        let app = Router::new()
+            .route(
+                &format!("/api/contests/{contest}/print-jobs/claim"),
+                post(|State(queue): State<Queue>| async move {
+                    let mut queue = queue.lock().unwrap();
+                    if let Some((job, data)) = queue.pending.pop_front() {
+                        queue.claims.push(job);
+                        ([("x-print-job-id", job.to_string())], data).into_response()
+                    } else {
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                }),
+            )
+            .route(
+                &format!("/api/contests/{contest}/print-jobs/{{id}}/finish"),
+                post(
+                    |State(queue): State<Queue>,
+                     Path(id): Path<Uuid>,
+                     Json(body): Json<serde_json::Value>| async move {
+                        let mut queue = queue.lock().unwrap();
+                        queue
+                            .acknowledgements
+                            .push((id, body["printed"].as_bool().unwrap()));
+                        if let Some(done) = queue.shutdown.take() {
+                            let _ = done.send(());
+                        }
+                        StatusCode::NO_CONTENT
+                    },
+                ),
+            )
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let agent = Agent {
+            client: Client::builder().no_proxy().build().unwrap(),
+            base,
+            contest,
+            token: "print-secret".into(),
+            printer: Printer {
+                program: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"job=$(cat); printf '%s\n' "$job" >> "$1"; [ "$job" != first ] || exec sleep 60"#.into(),
+                    "spool".into(),
+                    spooled.clone().into_os_string(),
+                ],
+                timeout: Duration::from_secs(1),
+            },
+        };
+        tokio::time::timeout(Duration::from_secs(10), run(&agent, false, ack_recv))
+            .await
+            .unwrap()
+            .unwrap();
+        let observed = state.lock().unwrap();
+        assert_eq!(observed.claims, [first, second]);
+        assert_eq!(observed.acknowledgements, [(second, true)]);
+        assert_eq!(std::fs::read(spooled).unwrap(), b"first\nsecond\n");
+        server.abort();
     }
 }

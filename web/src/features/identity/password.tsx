@@ -21,6 +21,8 @@ export function PasswordForm({target,close}:{target?:PasswordTarget;close?:()=>v
    }else{
     const response=await api.PUT('/api/identity/password',{body:{current_password:String(fields.get('current_password')??''),new_password}})
     if(response.response.status===401)throw new Error('当前密码不正确，请重新输入。')
+    if(response.response.status===403&&response.error?.error==='self_password_change_disabled')
+     throw new Error('当前未开放自助修改密码。')
     get(response)
    }
    setUpdated(true)

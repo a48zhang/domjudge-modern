@@ -402,6 +402,55 @@ async fn settings_batch_jwt_basic_and_api_tokens_use_current_account_state() {
     assert!(!audit.to_string().contains(changed_password));
     let (status, _) = request(
         &app,
+        "PUT",
+        &format!("{p}/settings"),
+        Some(&admin),
+        json!({"self_registration":true,"self_password_change":false,"ip_binding":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (current, next) in [
+        ("incorrect-password", "otherwise-valid"),
+        (changed_password, "short"),
+    ] {
+        let (status, body) = request(
+            &app,
+            "PUT",
+            &format!("{p}/password"),
+            Some(&team_jwt),
+            json!({"current_password":current,"new_password":next}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, json!({"error":"self_password_change_disabled"}));
+    }
+    assert_eq!(
+        request(&app, "GET", &format!("{p}/me"), Some(&basic), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let admin_reset = "reset-while-self-change-disabled";
+    let (status, _) = request(
+        &app,
+        "PUT",
+        &format!("{p}/users/{team_id}/password"),
+        Some(&admin),
+        json!({"new_password":admin_reset}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let basic = format!("Basic {}", STANDARD.encode(format!("team:{admin_reset}")));
+    assert_eq!(
+        request(&app, "GET", &format!("{p}/me"), Some(&basic), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let (status, _) = request(
+        &app,
         "PATCH",
         &format!("{p}/users/{team_id}/enabled"),
         Some(&admin),

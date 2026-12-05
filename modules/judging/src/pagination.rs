@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{
     api::{actor, jury, App, Error, BAD},
     logic::Verdict,
-    submissions::{Source, LATE_SQL, SHOW_LATE_SQL},
+    submissions::{Source, JUDGING_STATUS_SQL, LATE_SQL, SHOW_LATE_SQL},
 };
 
 const LIMIT_DEFAULT: u16 = 50;
@@ -95,7 +95,6 @@ pub async fn list_page(
     let user = actor(&auth)?;
     let before = q.cursor.as_deref().map(decode_cursor).transpose()?;
     let limit = q.limit.unwrap_or(LIMIT_DEFAULT).clamp(1, LIMIT_MAX) as usize;
-    let state="CASE WHEN j.status='pending' AND compile.first_claim_at IS NOT NULL THEN 'running' ELSE j.status END";
     let staff = jury(&auth);
     let judge_visibility = if staff {
         String::new()
@@ -106,7 +105,7 @@ pub async fn list_page(
         r#"
         SELECT s.id,s.contest_id,s.scope_type,s.problem_id,s.problem_version_id,s.team_id,s.user_id,s.language_id,
                s.entry_point,s.files_manifest,s.active_judging_id,s.valid,s.created_at,{LATE_SQL} AS late,j.verdict,
-               {state} AS status,j.score
+               {JUDGING_STATUS_SQL} AS status,j.score
         FROM submissions s LEFT JOIN contests c ON c.id=s.contest_id
         LEFT JOIN judging_contest_settings pref ON pref.contest_id=s.contest_id
         LEFT JOIN judgings j ON j.id=s.active_judging_id {judge_visibility}
@@ -135,7 +134,7 @@ pub async fn list_page(
     }
     if let Some(status) = q.status {
         sql.push(" AND ")
-            .push(state)
+            .push(JUDGING_STATUS_SQL)
             .push("=")
             .push_bind(status.code());
     }

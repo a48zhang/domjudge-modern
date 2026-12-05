@@ -347,20 +347,39 @@ pub async fn create_rejudging(
     Ok((StatusCode::CREATED, Json(value)))
 }
 pub async fn apply_batch(pool: &sqlx::PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let ready: Option<Uuid> = sqlx::query_scalar(
+        "SELECT b.id FROM rejudgings b WHERE b.id=$1 AND b.status='staged'
+           AND EXISTS(SELECT FROM judgings WHERE rejudging_id=b.id)
+           AND NOT EXISTS(SELECT FROM judgings WHERE rejudging_id=b.id AND status<>'done')
+         FOR UPDATE OF b",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if ready.is_none() {
+        return Ok(false);
+    }
+    // Run publication takes the same submission lock before checking the
+    // effective judgement. Snapshot and cutover now share that write fence.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT s.id FROM submissions s WHERE EXISTS(
+          SELECT FROM judgings j WHERE j.rejudging_id=$1 AND j.submission_id=s.id
+        ) ORDER BY s.id FOR UPDATE OF s"#,
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     let retired:Vec<Uuid>=sqlx::query_scalar(r#"
         SELECT r.id FROM submissions s JOIN runs r ON r.judging_id=s.active_judging_id
         WHERE EXISTS(SELECT FROM judgings j WHERE j.rejudging_id=$1 AND j.submission_id=s.id)
           AND EXISTS(SELECT FROM events e WHERE e.entity_type='runs' AND e.entity_id=r.id AND e.op='create')
-        ORDER BY r.id"#).bind(id).fetch_all(pool).await?;
+        ORDER BY r.id"#).bind(id).fetch_all(&mut *tx).await?;
     let retired_tokens: serde_json::Map<String, Value> = retired
         .into_iter()
         .map(|id| (id.to_string(), json!(Uuid::now_v7())))
         .collect();
-    let ids: Vec<Uuid> =
-        sqlx::query_scalar("SELECT DISTINCT submission_id FROM judgings WHERE rejudging_id=$1")
-            .bind(id)
-            .fetch_all(pool)
-            .await?;
     let map: serde_json::Map<String, Value> = ids
         .into_iter()
         .map(|id| (id.to_string(), json!(Uuid::now_v7())))
@@ -372,19 +391,21 @@ pub async fn apply_batch(pool: &sqlx::PgPool, id: Uuid) -> sqlx::Result<bool> {
         )
         SELECT r.id FROM runs r JOIN chosen j ON j.id=r.judging_id
           WHERE r.finished_at IS NOT NULL AND COALESCE(r.cpu_time_ms,r.wall_time_ms) IS NOT NULL
-        ORDER BY r.id"#).bind(id).fetch_all(pool).await?;
+        ORDER BY r.id"#).bind(id).fetch_all(&mut *tx).await?;
     let run_tokens: serde_json::Map<String, Value> = runs
         .into_iter()
         .map(|id| (id.to_string(), json!(Uuid::now_v7())))
         .collect();
-    sqlx::query_scalar("SELECT apply_judging_batch_with_runs($1,$2,$3,$4,$5)")
+    let applied = sqlx::query_scalar("SELECT apply_judging_batch_with_runs($1,$2,$3,$4,$5)")
         .bind(id)
         .bind(Value::Object(map))
         .bind(Uuid::now_v7())
         .bind(Value::Object(run_tokens))
         .bind(Value::Object(retired_tokens))
-        .fetch_one(pool)
-        .await
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(applied)
 }
 #[utoipa::path(post, path = "/api/judging/rejudgings/{id}/apply", params(("id" = Uuid, Path)), responses((status = 204, description = "Judging request completed")))]
 pub async fn apply(
@@ -427,4 +448,197 @@ pub async fn auto_apply_after_task(pool: &sqlx::PgPool, id: Uuid) -> sqlx::Resul
         apply_batch(pool, batch).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::auto_apply_after_task;
+    use sqlx::PgPool;
+    use std::time::Duration;
+    use uuid::{uuid, Uuid};
+
+    #[tokio::test]
+    #[ignore = "requires an isolated migrated PostgreSQL database via DJ_JUDGING_TEST_URL"]
+    async fn automatic_rejudge_serializes_with_effective_run_publication() {
+        let db = PgPool::connect(&std::env::var("DJ_JUDGING_TEST_URL").unwrap())
+            .await
+            .unwrap();
+        let seed = include_str!("../tests/ccs_runs.sql")
+            .split_once("BEGIN;")
+            .unwrap()
+            .1
+            .split_once("DO $$")
+            .unwrap()
+            .0;
+        sqlx::raw_sql(seed).execute(&db).await.unwrap();
+
+        let submission = uuid!("96000000-0000-7000-8000-000000000009");
+        let old_judging = uuid!("96000000-0000-7000-8000-000000000010");
+        let old_task = uuid!("96000000-0000-7000-8000-000000000020");
+        let batch = Uuid::now_v7();
+        let candidate = Uuid::now_v7();
+        let task = Uuid::now_v7();
+        let new_run = Uuid::now_v7();
+        let old_run = Uuid::now_v7();
+        sqlx::query("INSERT INTO rejudgings(id,reason,auto_apply) VALUES($1,'fixture',true)")
+            .bind(batch)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO judgings(id,submission_id,rejudging_id,status,verdict) VALUES($1,$2,$3,'done','AC')")
+            .bind(candidate).bind(submission).bind(batch).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO judge_tasks(id,judging_id,testcase_id,kind,ordinal,status,payload) VALUES($1,$2,'case-1','testcase',1,'done','{}')")
+            .bind(task).bind(candidate).execute(&db).await.unwrap();
+        let insert_run =
+            "INSERT INTO runs(id,task_id,judging_id,testcase_id,verdict,cpu_time_ms,finished_at)
+                 VALUES($1,$2,$3,'case-1','AC',20,clock_timestamp())";
+        sqlx::query(insert_run)
+            .bind(new_run)
+            .bind(task)
+            .bind(candidate)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // A writer owns the same submission lock when a completed batch starts
+        // applying. Its committed run must be discovered and retired.
+        let mut competing = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM submissions WHERE id=$1 FOR NO KEY UPDATE")
+            .bind(submission)
+            .fetch_one(&mut *competing)
+            .await
+            .unwrap();
+        let worker = tokio::spawn({
+            let db = db.clone();
+            async move { auto_apply_after_task(&db, task).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                       AND wait_event_type='Lock' AND query LIKE '%SELECT s.id FROM submissions s WHERE EXISTS%')",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        sqlx::query(insert_run)
+            .bind(old_run)
+            .bind(old_task)
+            .bind(old_judging)
+            .execute(&mut *competing)
+            .await
+            .unwrap();
+        competing.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let status: (String, Uuid) = sqlx::query_as(
+            "SELECT b.status,s.active_judging_id FROM rejudgings b CROSS JOIN submissions s
+                WHERE b.id=$1 AND s.id=$2",
+        )
+        .bind(batch)
+        .bind(submission)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(status, ("applied".into(), candidate));
+
+        let notices: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT id,entity_id,op FROM events WHERE entity_type='runs'
+               AND entity_id IN ($1,$2) ORDER BY id",
+        )
+        .bind(old_run)
+        .bind(new_run)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            notices
+                .iter()
+                .map(|(_, entity, op)| (*entity, op.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (old_run, "create"),
+                (old_run, "delete"),
+                (new_run, "create")
+            ],
+        );
+        assert!(notices.iter().all(|(id, _, _)| id.get_version_num() == 7));
+
+        // Reverse the order on the fixture's second submission: an old run
+        // waiting behind cutover retains its diagnostic row but never publishes.
+        let next_submission = uuid!("96000000-0000-7000-8000-00000000000a");
+        let next_old = uuid!("96000000-0000-7000-8000-000000000011");
+        let next_candidate = Uuid::now_v7();
+        let late_task = Uuid::now_v7();
+        let late_run = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO judgings(id,submission_id,status,verdict) VALUES($1,$2,'done','AC')",
+        )
+        .bind(next_candidate)
+        .bind(next_submission)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO judge_tasks(id,judging_id,testcase_id,kind,ordinal,status,payload) VALUES($1,$2,'case-2','testcase',2,'done','{}')")
+            .bind(late_task).bind(next_old).execute(&db).await.unwrap();
+        let mut cutover = db.begin().await.unwrap();
+        sqlx::query("SELECT id FROM submissions WHERE id=$1 FOR UPDATE")
+            .bind(next_submission)
+            .fetch_one(&mut *cutover)
+            .await
+            .unwrap();
+        let finishing = tokio::spawn({
+            let db = db.clone();
+            async move {
+                sqlx::query("INSERT INTO runs(id,task_id,judging_id,testcase_id,verdict,cpu_time_ms,finished_at)
+                             VALUES($1,$2,$3,'case-2','AC',20,clock_timestamp())")
+                    .bind(late_run).bind(late_task).bind(next_old).execute(&db).await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                       AND wait_event_type='Lock' AND query LIKE 'INSERT INTO runs(%')",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        sqlx::query("UPDATE submissions SET active_judging_id=$2 WHERE id=$1")
+            .bind(next_submission)
+            .bind(next_candidate)
+            .execute(&mut *cutover)
+            .await
+            .unwrap();
+        cutover.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), finishing)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let (run_stored, run_published): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT FROM runs WHERE id=$1),
+                EXISTS(SELECT FROM events WHERE entity_type='runs' AND entity_id=$1 AND op='create')",
+        ).bind(late_run).fetch_one(&db).await.unwrap();
+        assert_eq!((run_stored, run_published), (true, false));
+    }
 }

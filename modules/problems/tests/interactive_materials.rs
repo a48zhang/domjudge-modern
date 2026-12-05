@@ -51,7 +51,11 @@ async fn interactive_sample_downloads_publish_only_explicit_material() {
     let schema = format!("p_{}", Uuid::now_v7().simple());
     sqlx::raw_sql(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema};"))
         .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../../migrations/0002_problems.sql"))
+    sqlx::raw_sql(concat!(
+        include_str!("../../../migrations/0000_events.sql"),
+        include_str!("../../../migrations/0002_problems.sql"),
+        include_str!("../../../migrations/0003_contest.sql"),
+    ))
         .execute(&pool).await.unwrap();
     let public = router_with_store(pool.clone(), Arc::new(InMemory::new()));
     let jury = public.clone().layer(Extension(AuthContext {
@@ -144,7 +148,11 @@ async fn batch_sample_downloads_honor_modern_overrides_only() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!("../../../migrations/0002_problems.sql"))
+    sqlx::raw_sql(concat!(
+        include_str!("../../../migrations/0000_events.sql"),
+        include_str!("../../../migrations/0002_problems.sql"),
+        include_str!("../../../migrations/0003_contest.sql"),
+    ))
         .execute(&pool)
         .await
         .unwrap();

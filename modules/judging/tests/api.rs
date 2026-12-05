@@ -116,6 +116,44 @@ async fn submission_through_two_runner_leases_and_staged_rejudge() {
         .0,
         StatusCode::OK
     );
+
+    // Team's legacy list, paginated list, and detail must agree through the first lease.
+    let check_app = &app;
+    let expect_state = |expected: &'static str| async move {
+        let auth = (TEAM, Role::Team);
+        let (code, list) = request(
+            check_app,
+            Method::GET,
+            "/api/judging/submissions",
+            auth,
+            None,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{list}");
+        assert_eq!(list[0]["id"], json!(id));
+        assert_eq!(list[0]["status"], expected);
+        let (code, page) = request(
+            check_app,
+            Method::GET,
+            "/api/judging/submissions/page",
+            auth,
+            None,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert_eq!(page["items"][0]["status"], expected);
+        let (code, detail) = request(
+            check_app,
+            Method::GET,
+            &format!("/api/judging/submissions/{id}"),
+            auth,
+            None,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{detail}");
+        assert_eq!(detail["status"], expected);
+    };
+    expect_state("pending").await;
     let claim = "/api/judging/tasks/claim";
     let (code, compile) = request(
         &app,
@@ -127,6 +165,7 @@ async fn submission_through_two_runner_leases_and_staged_rejudge() {
     .await;
     assert_eq!(code, StatusCode::OK, "{compile}");
     assert_eq!(compile["kind"], "compile");
+    expect_state("running").await;
     let finish = |t: &Value| format!("/api/judging/tasks/{}/result", t["id"].as_str().unwrap());
     assert_eq!(
         request(

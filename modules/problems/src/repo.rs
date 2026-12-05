@@ -215,15 +215,58 @@ pub async fn insert_version(
 }
 
 pub async fn activate(pool: &PgPool, id: Uuid, version_id: Uuid) -> Result<Problem, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "UPDATE problems SET active_version_id = $2 WHERE id = $1
-         AND EXISTS (SELECT 1 FROM problem_versions WHERE problem_id = $1 AND id = $2)
-         RETURNING {PROBLEM_FIELDS}"
+    #[derive(FromRow)]
+    struct Activation {
+        #[sqlx(flatten)]
+        problem: Problem,
+        changed: bool,
+    }
+
+    let mut tx = pool.begin().await?;
+    let activation: Activation = sqlx::query_as(&format!(
+        "WITH prior AS MATERIALIZED (
+             SELECT {PROBLEM_FIELDS} FROM problems WHERE id=$1 FOR UPDATE
+         ), changed AS (
+             UPDATE problems SET active_version_id=$2 WHERE id=$1
+               AND (SELECT active_version_id FROM prior) IS DISTINCT FROM $2
+               AND EXISTS (SELECT 1 FROM problem_versions WHERE problem_id=$1 AND id=$2)
+             RETURNING {PROBLEM_FIELDS}
+         )
+         SELECT changed.*, true AS changed FROM changed
+         UNION ALL
+         SELECT prior.*, false AS changed FROM prior WHERE active_version_id=$2"
     ))
     .bind(id)
     .bind(version_id)
-    .fetch_one(pool)
-    .await
+    .fetch_one(&mut *tx)
+    .await?;
+    if !activation.changed {
+        tx.commit().await?;
+        return Ok(activation.problem);
+    }
+
+    // Keep the live CCS/UI notifications atomic with the version pointer.
+    let contests: Vec<Uuid> =
+        sqlx::query_scalar("SELECT contest_id FROM contest_problems WHERE problem_id=$1")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    if !contests.is_empty() {
+        let event_ids: Vec<_> = contests.iter().map(|_| Uuid::now_v7()).collect();
+        sqlx::query(
+            "INSERT INTO events (id,contest_id,entity_type,entity_id,op,payload)
+             SELECT changes.id,cp.contest_id,'problems',$1,'update',to_jsonb(cp)-'tenant_id'
+             FROM unnest($2::uuid[],$3::uuid[]) AS changes(id,contest_id)
+             JOIN contest_problems cp ON cp.contest_id=changes.contest_id AND cp.problem_id=$1",
+        )
+        .bind(id)
+        .bind(&event_ids)
+        .bind(&contests)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(activation.problem)
 }
 
 pub async fn list_languages(pool: &PgPool, staff: bool) -> Result<Vec<Language>, sqlx::Error> {

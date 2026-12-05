@@ -476,6 +476,8 @@ async fn ui_sse_balloon_delivery_is_a_scoped_row_patch() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
+    sqlx::query("UPDATE contests SET freeze_time=now()-interval '1 second' WHERE id=$1")
+        .bind(contest).execute(&db).await.unwrap();
     deliver(&app, actor.clone(), contest, first).await;
     let (first_event, first_time):(Uuid,chrono::DateTime<chrono::Utc>) =
         sqlx::query_as("SELECT e.id,b.delivered_at FROM events e JOIN balloons b ON b.id=e.entity_id WHERE e.contest_id=$1 AND e.entity_type='balloons' AND e.op='update' AND b.id=$2")

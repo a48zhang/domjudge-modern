@@ -101,12 +101,12 @@ compiler_path = pathlib.Path(__file__).resolve().parent.parent / "web/tests/fixt
 compiler = write(f"/api/problems/executables?name=source-{suffix}&type=compile", "POST",
                  compiler_path.read_bytes(), media="application/zip", expect=201)
 extension = f"ccs-{suffix}"
-write("/api/problems/languages", "POST", {
+language = write("/api/problems/languages", "POST", {
     "name": extension, "extensions": [extension], "entry_point_required": False,
     "allow_submit": True, "time_factor": 1, "compile_exec_hash": compiler["sha256"],
-}, expect=201)
+}, expect=201)["id"]
 
-expected = {"main.cpp": b"int main(){return 0;}\n", "suffix.hpp": b"// companion\r\n"}
+expected = {"main.cpp": b'#include "suffix.hpp"\nint main(){return 0;}\n', "suffix.hpp": b""}
 boundary = f"multipart-{suffix}"
 pieces = []
 
@@ -147,6 +147,22 @@ def submission_frame(feed, submission):
 
 ccs = f"/api/ccs/contests/{external}"
 first = submit()
+
+# The webpage uploads each source separately, including legitimate empty headers.
+uploaded = []
+for name, raw in expected.items():
+    blob = value("/api/judging/source", auth=team_auth, method="POST", data=raw,
+                 media="application/octet-stream", expect=201)
+    assert blob["size_bytes"] == len(raw)
+    uploaded.append({"name": name, "sha256": blob["sha256"]})
+browser_submission = value("/api/judging/submissions", auth=team_auth, method="POST",
+                           data={"contest_id": contest, "problem_id": problem,
+                                 "language_id": language, "files": uploaded}, expect=201)["id"]
+with call(f"{ccs}/submissions/{browser_submission}/files", auth=auths["paired"]) as reply:
+    with zipfile.ZipFile(io.BytesIO(reply.read())) as z:
+        assert z.namelist() == list(expected)
+        assert {name: z.read(name) for name in z.namelist()} == expected
+
 href = source_link(first)
 for prefix in ("/api/ccs", "/api", "/api/v4"):
     scoped = f"{prefix}/contests/{external}/submissions"
@@ -205,4 +221,4 @@ with call(f"{ccs}/event-feed", auth=auths["source"], expect=403):
     pass
 
 print("Passed: role-scoped CCS collection/detail, strict and extended feed bootstrap/tail, "
-      "native scoped and root aliases, and byte-exact ordered ZIP from real CAS.")
+      "native scoped and root aliases, and byte-exact ordered ZIP (including empty auxiliary source) from both submission paths.")

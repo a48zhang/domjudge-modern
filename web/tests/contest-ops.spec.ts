@@ -75,6 +75,8 @@ test('team print form exposes server-enforced rate and pages, with no estimated 
 })
 
 test('jury clarifications keep questions and replies in three counted lanes',async({page})=>{
+ const wrongRequests:string[]=[]
+ page.on('request',request=>{if(new URL(request.url()).pathname.includes('/scoreboard/'))wrongRequests.push(request.url())})
  await page.addInitScript(()=>{
   sessionStorage.setItem('domjudge.access','test-jury')
   const fetchOriginal=window.fetch.bind(window)
@@ -92,7 +94,7 @@ test('jury clarifications keep questions and replies in three counted lanes',asy
    const request=input instanceof Request?input:new Request(new URL(input,location.href),init)
    const path=new URL(request.url).pathname
    if(path==='/api/contests')return Response.json([contest])
-   if(path===base+'/scoreboard/jury')return Response.json({problems:[{id:'test-problem',label:'A'}],rows:[]})
+   if(path===base+'/problems')return Response.json([{id:'test-problem',label:'A'}])
    if(path===base+'/clarifications/unclaimed/claim'&&request.method==='POST'){
     rows=rows.map(row=>row.id==='unclaimed'?{...row,claim_user_id:'judge'}:row)
     return Response.json(rows[0])
@@ -107,6 +109,8 @@ test('jury clarifications keep questions and replies in three counted lanes',asy
  const replied=page.getByRole('region',{name:'已回复 1'})
  await expect(unclaimed.getByText('等待认领的问题')).toBeVisible()
  await expect(claimed.getByText('已经认领的问题')).toBeVisible()
+ await expect(page.getByLabel('澄清题目').getByRole('option',{name:'A'})).toHaveCount(1)
+ expect(wrongRequests).toEqual([])
  await expect(replied.getByText('已经回复的问题')).toBeVisible()
  await expect(replied.getByText('裁判的原有回复')).toBeVisible()
  await expect(page.getByRole('region',{name:'公告与通知'}).getByText('比赛公告正文')).toBeVisible()
@@ -115,4 +119,39 @@ test('jury clarifications keep questions and replies in three counted lanes',asy
  await unclaimed.getByRole('button',{name:'认领',exact:true}).click()
  await expect(page.getByRole('region',{name:'未认领 0'})).toBeVisible()
  await expect(page.getByRole('region',{name:'已认领 2'}).getByText('等待认领的问题')).toBeVisible()
+})
+
+
+test('an unreleased catalog does not block a general Team question',async({page})=>{
+ await page.addInitScript(()=>{
+  sessionStorage.setItem('domjudge.access','test-team')
+  const original=window.fetch.bind(window)
+  const contest={id:'clarification-prestart',name:'赛前澄清',external_id:'clarification-prestart',lifecycle:'active',start_time_enabled:false,allow_submit:false}
+  const base='/api/contests/'+contest.id
+  let rows:{id:string;body:string;published:boolean}[]=[]
+  window.fetch=async(input,init)=>{
+   const request=input instanceof Request?input:new Request(new URL(input,location.href),init)
+   const path=new URL(request.url).pathname
+   if(path==='/api/contests')return Response.json([contest])
+   if(path===base+'/problems')return Response.json({error:'not_found'},{status:404})
+   if(path===base+'/clarifications'){
+    if(request.method==='POST'){
+     const body=await request.json()
+     if(body.problem_id)return Response.json({error:'bad_problem'},{status:400})
+     const row={id:'new',body:body.body,published:false}
+     rows=[...rows,row]
+     return Response.json(row,{status:201})
+    }
+    return Response.json(rows)
+   }
+   return original(input,init)
+  }
+ })
+ await page.goto('/team')
+ const options=page.getByLabel('澄清题目')
+ await expect(options.getByRole('option')).toHaveText(['常规'])
+ await page.getByRole('textbox',{name:'提问'}).fill('比赛几点开始？')
+ await page.getByRole('button',{name:'发送',exact:true}).click()
+ await expect(page.getByText('比赛几点开始？',{exact:true})).toBeVisible()
+ await expect(page.getByText('比赛题目暂不可用。',{exact:true})).toHaveCount(0)
 })

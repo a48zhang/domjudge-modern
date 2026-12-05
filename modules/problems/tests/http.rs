@@ -85,10 +85,14 @@ async fn uploads_immutable_versions_and_exposes_only_active_samples() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!("../../../migrations/0002_problems.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(concat!(
+        include_str!("../../../migrations/0000_events.sql"),
+        include_str!("../../../migrations/0002_problems.sql"),
+        include_str!("../../../migrations/0003_contest.sql"),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let store = Arc::new(InMemory::new());
     let app = router_with_store(pool.clone(), store.clone());
     let staff = app.clone().layer(Extension(AuthContext {
@@ -553,5 +557,136 @@ async fn stock_compare_is_pinned_only_for_legacy_numeric_packages() {
             assert!(manifest.get("legacy_compare_archive").is_none());
             assert_eq!(manifest["output_validators"], json!([]));
         }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires migrated disposable DJ_PG_URL"]
+async fn activation_notifies_each_linked_contest_with_current_problem_data() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let pool = PgPoolOptions::new()
+        .connect(&std::env::var("DJ_PG_URL").unwrap())
+        .await
+        .unwrap();
+    let api = router_with_store(pool.clone(), Arc::new(InMemory::new()))
+        .merge(contest::router(pool.clone()));
+    let staff = api.layer(Extension(AuthContext {
+        user_id: Some(Uuid::now_v7()),
+        roles: vec![Role::Jury],
+    }));
+    let [problem, old, new, a, b, unrelated] = std::array::from_fn(|_| Uuid::now_v7());
+    for id in [a, b, unrelated] {
+        sqlx::query("INSERT INTO contests(id,external_id,name) VALUES($1,$1::text,'Fixture')")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO problems(id,external_id,name) VALUES($1,$1::text,'Problem')")
+        .bind(problem)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO problem_versions(id,problem_id,manifest_hash,limits,validation_mode,testcases)
+         VALUES ($1,$3,'old','{\"time_limit\":1}','default','[]'),
+                ($2,$3,'new','{\"time_limit\":3}','default','[{},{}]')",
+    )
+    .bind(old)
+    .bind(new)
+    .bind(problem)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let activate = format!("/api/problems/{problem}/active-version");
+    send_json(
+        &staff,
+        Method::PUT,
+        &activate,
+        json!({"version_id":old}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM events WHERE entity_id=$1")
+            .bind(problem)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("INSERT INTO contest_problems(contest_id,problem_id,short_name) VALUES ($1,$3,'A'),($2,$3,'B')")
+        .bind(a).bind(b).bind(problem).execute(&pool).await.unwrap();
+
+    let baseline = Uuid::now_v7();
+    let other_baseline = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO events(id,contest_id,entity_type,entity_id,op,payload)
+         VALUES ($1,$3,'contests',$3,'update','{}'),($2,$4,'contests',$4,'update','{}')",
+    )
+    .bind(baseline)
+    .bind(other_baseline)
+    .bind(a)
+    .bind(b)
+    .execute(&pool)
+    .await
+    .unwrap();
+    send_json(
+        &staff,
+        Method::PUT,
+        &activate,
+        json!({"version_id":new}),
+        StatusCode::OK,
+    )
+    .await;
+    send_json(
+        &staff,
+        Method::PUT,
+        &activate,
+        json!({"version_id":new}),
+        StatusCode::OK,
+    )
+    .await;
+
+    let events: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id,contest_id FROM events WHERE id>$1 AND entity_id=$2 AND entity_type='problems' AND op='update' ORDER BY contest_id",
+    )
+    .bind(baseline)
+    .bind(problem)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events.iter().map(|e| e.1).collect::<Vec<_>>(), [a, b]);
+    for (event, cid) in events {
+        let baseline = if cid == a { baseline } else { other_baseline };
+        assert_eq!(event.get_version_num(), 7);
+        let r = staff
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/ccs/contests/{cid}/event-feed?since_token={baseline}&strict=true"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let mut body = r.into_body().into_data_stream();
+        let chunk = tokio::time::timeout(Duration::from_secs(3), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let update: Value = serde_json::from_slice(&chunk).unwrap();
+        assert_eq!(update["type"], "problems");
+        assert_eq!(update["id"], problem.to_string());
+        assert_eq!(update["token"], event.to_string());
+        assert_eq!(update["data"]["time_limit"], 3);
+        assert_eq!(update["data"]["test_data_count"], 2);
     }
 }

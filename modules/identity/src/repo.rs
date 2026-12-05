@@ -328,24 +328,49 @@ pub(crate) async fn change_enabled(
          .ok_or(IdentityError::NotFound)
 }
 
+pub(crate) async fn password_change_input(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<(String, bool)>, IdentityError> {
+    Ok(sqlx::query_as(
+        "SELECT u.password_hash, s.self_password_change
+         FROM users u CROSS JOIN identity_settings s WHERE u.id = $1 AND u.enabled",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub(crate) enum PasswordChange {
+    Changed,
+    Disabled,
+    Unchanged,
+}
+
 pub(crate) async fn change_password(
     pool: &PgPool,
     actor: Uuid,
     user: Uuid,
     new_hash: String,
     expected_hash: Option<String>,
-) -> Result<bool, IdentityError> {
-    let count: i64 = sqlx::query_scalar(
-        "WITH written AS (
+) -> Result<PasswordChange, IdentityError> {
+    let (allowed, changed): (bool, bool) = sqlx::query_as(
+        "WITH policy AS (
+          SELECT $3::text IS NULL OR COALESCE((SELECT self_password_change FROM identity_settings), false) AS allowed
+         ), written AS (
           UPDATE users SET password_hash = $1
-          WHERE id = $2 AND ($3::text IS NULL OR (password_hash = $3 AND (SELECT self_password_change FROM identity_settings)))
+          WHERE id = $2 AND (SELECT allowed FROM policy) AND ($3::text IS NULL OR password_hash = $3)
           RETURNING id
          ), audited AS (
           INSERT INTO audit_logs (id, actor_id, action, target_id, payload)
           SELECT $4, $5, 'account.password', id, '{}'::jsonb FROM written
-         ) SELECT count(*) FROM written")
+         ) SELECT allowed, EXISTS (SELECT FROM written) FROM policy")
         .bind(new_hash).bind(user).bind(expected_hash).bind(Uuid::now_v7()).bind(actor).fetch_one(pool).await?;
-    Ok(count == 1)
+    Ok(match (allowed, changed) {
+        (false, _) => PasswordChange::Disabled,
+        (true, true) => PasswordChange::Changed,
+        (true, false) => PasswordChange::Unchanged,
+    })
 }
 
 pub(crate) async fn settings(pool: &PgPool) -> Result<Settings, IdentityError> {

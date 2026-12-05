@@ -279,10 +279,10 @@ async fn deliver(
     Path((id, balloon)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, Error> {
     require(&auth, &[Role::Balloon, Role::Jury, Role::Admin])?;
-    let ok:bool=sqlx::query_scalar("WITH changed AS (UPDATE balloons b SET delivered_at=now() FROM contests c WHERE c.id=b.contest_id AND b.contest_id=$1 AND b.id=$2 AND b.delivered_at IS NULL AND (c.freeze_time IS NULL OR c.freeze_time>now() OR c.unfreeze_time<=now()) RETURNING b.*), event AS (INSERT INTO events(id,contest_id,entity_type,entity_id,op,payload) SELECT $3,contest_id,'balloons',id,'update',to_jsonb(changed)-'tenant_id' FROM changed) SELECT EXISTS(SELECT FROM changed) OR EXISTS(SELECT FROM balloons WHERE contest_id=$1 AND id=$2 AND delivered_at IS NOT NULL)")
+    let ok:bool=sqlx::query_scalar("WITH changed AS (UPDATE balloons SET delivered_at=now() WHERE contest_id=$1 AND id=$2 AND delivered_at IS NULL RETURNING *), event AS (INSERT INTO events(id,contest_id,entity_type,entity_id,op,payload) SELECT $3,contest_id,'balloons',id,'update',to_jsonb(changed)-'tenant_id' FROM changed) SELECT EXISTS(SELECT FROM changed) OR EXISTS(SELECT FROM balloons WHERE contest_id=$1 AND id=$2 AND delivered_at IS NOT NULL)")
         .bind(id).bind(balloon).bind(Uuid::now_v7()).fetch_one(&db).await?;
     if !ok {
-        return Err(Error(StatusCode::NOT_FOUND, "balloon_not_found_or_frozen"));
+        return Err(Error(StatusCode::NOT_FOUND, "balloon_not_found"));
     }
     Ok(StatusCode::NO_CONTENT)
 }

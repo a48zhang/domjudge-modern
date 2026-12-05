@@ -16,7 +16,7 @@ API = "http://127.0.0.1:18080/api"
 ADMIN = ("admin", Path("install/domserver/etc/initial_admin_password.secret").read_text().strip())
 READER = ("late_fixture_reader", secrets.token_hex(16))
 TEAM = ("demo", "demo")
-SOURCE = b'#include <iostream>\nint main(){int a,b; std::cin>>a>>b; std::cout<<a+b<<"\\n";}\n'
+SOURCE = b'#include "suffix.hpp"\n#include <iostream>\nint main(){int a,b; std::cin>>a>>b; std::cout<<a+b<<"\\n";}\n'
 
 
 def request(path, auth, *, body=None, content_type="application/json", status=200):
@@ -82,6 +82,7 @@ parts = [
     ("problem", None, str(problem["id"]).encode()),
     ("language", None, str(language).encode()),
     ("code[]", "sum.cpp", SOURCE),
+    ("code[]", "suffix.hpp", b""),
 ]
 received = upload(path + "/submissions", TEAM, parts)
 assert isinstance(received["id"], str)
@@ -94,7 +95,8 @@ feed = request(path + "/event-feed?stream=false", READER)
 assert any(line.get("type") == "submissions" and line.get("id") == sid
            for line in map(json.loads, filter(bytes.strip, feed.splitlines())))
 with zipfile.ZipFile(io.BytesIO(request(path + "/submissions/" + sid + "/files", ADMIN))) as source_zip:
-    assert source_zip.namelist() == ["sum.cpp"]
+    assert source_zip.namelist() == ["sum.cpp", "suffix.hpp"]
+    assert source_zip.read("suffix.hpp") == b""
     assert source_zip.read("sum.cpp") == SOURCE
 assert get(path + "/scoreboard", READER)["rows"] == before
 print("STOCK_LATE_RECEIPT_HTTP200_SOURCE_COLLECTION_FEED_SCORE_EXACT", flush=True)

@@ -80,12 +80,12 @@ pub async fn detail(
     if !staff && options.judging_id.is_some() {
         return Err(FORBIDDEN);
     }
-    use crate::submissions::{LATE_SQL, SHOW_LATE_SQL};
+    use crate::submissions::{JUDGING_STATUS_SQL, LATE_SQL, SHOW_LATE_SQL};
     let sql = format!(
         r#"
       SELECT s.id,s.contest_id,s.scope_type,s.problem_id,s.problem_version_id,s.team_id,s.user_id,s.language_id,
          s.entry_point,s.files_manifest,s.active_judging_id,j.id AS judging_id,s.valid,s.created_at,{LATE_SQL} AS late,j.verdict,
-         CASE WHEN j.status='pending' AND compile.first_claim_at IS NOT NULL THEN 'running' ELSE j.status END AS status,
+         {JUDGING_STATUS_SQL} AS status,
          j.score,j.compile_output,COALESCE(pref.team_sample_details,false) AS sample_details_enabled,
          COALESCE(visible.rows,'[]'::jsonb) AS runs
       FROM submissions s LEFT JOIN contests c ON c.id=s.contest_id

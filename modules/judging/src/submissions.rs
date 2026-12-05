@@ -461,7 +461,7 @@ pub async fn upload(
 }
 
 async fn store_source(app: &App, user: Uuid, bytes: Bytes) -> Result<(String, i32), Error> {
-    if bytes.is_empty() || bytes.len() > MAX_SOURCE {
+    if bytes.len() > MAX_SOURCE {
         return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "invalid_source_size"));
     }
     let size = bytes.len() as i32;
@@ -697,9 +697,6 @@ pub async fn native_submit(
                     return Err(BAD);
                 }
                 let bytes = field.bytes().await.map_err(|_| BAD)?;
-                if bytes.is_empty() {
-                    return Err(BAD);
-                }
                 total = total.saturating_add(bytes.len());
                 if total > MAX_SOURCE {
                     return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "invalid_source_size"));
@@ -764,6 +761,8 @@ pub async fn native_submit(
 pub(crate) const LATE_SQL: &str =
     "(s.scope_type='contest' AND COALESCE(s.created_at >= c.end_time, false))";
 pub(crate) const SHOW_LATE_SQL: &str = "COALESCE(pref.team_show_late_result,false)";
+pub(crate) const JUDGING_STATUS_SQL: &str =
+    "CASE WHEN j.status='pending' AND compile.first_claim_at IS NOT NULL THEN 'running' ELSE j.status END";
 
 #[utoipa::path(get, path = "/api/judging/submissions", params(("contest_id" = Option<Uuid>, Query), ("team_id" = Option<Uuid>, Query), ("problem_id" = Option<Uuid>, Query), ("language_id" = Option<Uuid>, Query)), responses((status = 200, description = "Judging request completed", body = [Object])))]
 pub async fn list(
@@ -774,10 +773,11 @@ pub async fn list(
     let user = actor(&auth)?;
     let sql = format!(
         r#"
-        SELECT to_jsonb(s) || jsonb_build_object('late',{LATE_SQL},'verdict',j.verdict,'score',j.score,'status',j.status)
+        SELECT to_jsonb(s) || jsonb_build_object('late',{LATE_SQL},'verdict',j.verdict,'score',j.score,'status',{JUDGING_STATUS_SQL})
         FROM submissions s LEFT JOIN contests c ON c.id=s.contest_id
         LEFT JOIN judging_contest_settings pref ON pref.contest_id=s.contest_id
         LEFT JOIN judgings j ON j.id=s.active_judging_id AND ($1 OR NOT {LATE_SQL} OR {SHOW_LATE_SQL})
+        LEFT JOIN judge_tasks compile ON compile.judging_id=j.id AND compile.testcase_id IS NULL
         WHERE ($1 OR (s.user_id=$2 AND s.scope_type<>'reference'))
           AND ($3::uuid IS NULL OR s.contest_id=$3) AND ($4::uuid IS NULL OR s.team_id=$4)
           AND ($5::uuid IS NULL OR s.problem_id=$5) AND ($6::uuid IS NULL OR s.language_id=$6)

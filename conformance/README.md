@@ -17,10 +17,12 @@
 ## 已执行记录
 
 - 控制面通过真实 HTTP 连接 PostgreSQL 17：健康检查、管理员登录、匿名写入拒绝、建赛与赛程变更、题目读写、NDJSON 输出。
-- 控制面使用真实 S3 协议连接本地 RustFS：题包上传、激活与公开样例下载。MinIO 在独立 Linux 客体中实测通过；阿里云 OSS 待目标环境验收。
+- 控制面使用真实 S3 协议连接本地 RustFS：题包上传、激活与公开样例下载。MinIO 在独立 Linux 客体中实测通过；阿里云 OSS 待目标环境验收。 切换题目版本时，在同一事务为关联赛事写入 UUIDv7 更新事件；真实 PostgreSQL 验收以原游标续接两个赛事的 CCS，读到更新后的时限和测试点数。重复激活当前版本不发事件。
 - Chromium 对真实控制面完成题库管理和选手提交：启动 PostgreSQL 与 S3 兼容服务，用浏览器登录、上传源码、创建提交和查看持久化源码。此用例停在提交受理，不包含真正的裁决。
-- 评测 HTTP 和 PostgreSQL 专项测试覆盖并行测试点领用、过期重派、旧代次结果拒收、重复回传、聚合与批次重判。真实 isolate 和完整评测链的复现记录见下文。
+- 评测 HTTP 和 PostgreSQL 专项测试覆盖并行测试点领用、过期重派、旧代次结果拒收、重复回传、聚合与批次重判。真实 isolate 和完整评测链的复现记录见下文。 重判切换和有效测试点结果发布共用提交行锁。真实 PostgreSQL 的两种并发顺序均通过：旧结果先完成时，按 UUIDv7 顺序发布、撤回，再发布新结果；切换先完成时，晚到的旧结果只留诊断记录，不再进入 CCS。 选手的提交列表、分页列表和详情共用判题状态规则；实际 PostgreSQL 用例核对首次领取编译任务前后三个入口由 pending 同步变为 running（`domjudge-judging --test api`）。
 - Tunnel 的固定源 HTTP 转发和公开资源缓存已通过实际 iroh 回环测试；公网 443 中继、ACME 和双机切换尚无实测。
+
+- 澄清题目下拉复用赛事题目目录，不请求榜单。Chromium 夹具验证裁判按题回复、赛前目录未开放时队伍仍可发送常规澄清。打印代理经回环 HTTP 与本地打印子进程实测：首单超时保留已领取，不重打，后续作业仍可打印和回执。 禁用自助改密时不计算密码哈希，网页显示站点设置原因；真实 PostgreSQL 核对原密码及管理员重置不受影响。 气球封榜只暂停新增队列项。已有待发气球可照常标记发放并推送状态更新；真实 PostgreSQL 验证封榜阻止新增、解榜恢复入队，以及封榜期间已有行的发放回执与 SSE 续接。
 
 随实现维护命令：`./conformance/run-local.sh`。真实 judgehost 要求及命令见 [judgehost.md](judgehost.md)。
 
@@ -50,7 +52,7 @@ DJ_CONTEST_TEST_DATABASE_URL=<已迁移的测试数据库地址> cargo test --lo
 
 ### CCS 源码与赛事配置交换
 
-在已迁移的隔离控制面配置 `DJ_SMOKE_BASE` 和验收管理员密码 `DJ_SMOKE_ADMIN_PASSWORD`，运行 `python3 conformance/ccs-source.py` 与 `python3 conformance/history-import.py`。真实 PostgreSQL 17 与 RustFS 验收覆盖标准和原生 API 的源码权限、提交列表和单条记录的相对文件链接、严格与扩展事件流的首次推送和续流、双文件 ZIP 的顺序与字节。历史档案的链接从导入的本地源码重建；未嵌入源码的提交不公布文件链接。
+在已迁移的隔离控制面配置 `DJ_SMOKE_BASE` 和验收管理员密码 `DJ_SMOKE_ADMIN_PASSWORD`，运行 `python3 conformance/ccs-source.py` 与 `python3 conformance/history-import.py`。真实 PostgreSQL 17 与 RustFS 验收覆盖标准和原生 API 的源码权限、提交列表和单条记录的相对文件链接、严格与扩展事件流的首次推送和续流、双文件 ZIP 的顺序与字节。历史档案的链接从导入的本地源码重建；未嵌入源码的提交不公布文件链接。 非空 C++ 主文件可带零字节头文件。新控制面经 PostgreSQL 17 与 RustFS 验证网页上传 API 和原生 multipart 都能受理并按原顺序完整导出；原版 9.0.2 隔离客体验收也确认原生入口受理并保留空头文件。
 
 裁判可在赛程管理页导入与导出 `contest.yaml`。上传以文件中的外部 ID 创建比赛，保留当前选择。生产前端经 Chromium、Axum 和 PostgreSQL 17 验证导出和重导，保留草稿状态及暂停收件配置。独立 PostgreSQL 套件覆盖 YAML 和 Contest Archive 配置交换（`contest_yaml`），以及原版队伍及账号 TSV 的转义字符、数字别名和密码导出留空（`roster_native_tsv`）。 名单账号导入在同一事务内创建账号、写审计和绑定队伍。若并发请求已占用任一目标队伍，导入返回 409，回滚本次创建的全部账号及绑定，并保留已成功的并发修改。
 

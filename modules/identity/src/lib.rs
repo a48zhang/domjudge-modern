@@ -121,6 +121,7 @@ pub enum IdentityError {
     Invalid(&'static str),
     Unauthorized,
     Forbidden,
+    SelfPasswordChangeDisabled,
     Conflict,
     NotFound,
     Configuration(&'static str),
@@ -141,12 +142,26 @@ impl From<sqlx::Error> for IdentityError {
     }
 }
 
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct PasswordChangeDisabledError {
+    error: &'static str,
+}
+
 impl IntoResponse for IdentityError {
     fn into_response(self) -> Response {
         let (status, code) = match self {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "authentication_required"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+            Self::SelfPasswordChangeDisabled => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(PasswordChangeDisabledError {
+                        error: "self_password_change_disabled",
+                    }),
+                )
+                    .into_response();
+            }
             Self::Conflict => (StatusCode::CONFLICT, "already_exists"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "identity_internal_error"),

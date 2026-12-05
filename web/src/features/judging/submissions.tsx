@@ -33,7 +33,7 @@ function ContestSubmissionForm({id,open}:{id:string;open:boolean}){
   if(submission.current?.fingerprint!==fingerprint)submission.current={fingerprint,id:uuidv7()}
   return get(await api.POST('/api/judging/submissions',{body:{id:submission.current.id,contest_id:id,problem_id:problem,language_id:language,entry_point:entry||undefined,files:uploaded}}))
  },onSuccess:async()=>{submission.current=undefined;setFiles([]);if(fileInput.current)fileInput.current.value='';await client.invalidateQueries({queryKey:['judging','submissions']})}})
- return <Panel title="提交代码"><ErrorInfo error={catalog.error||langs.error||m.error}/><form className="stack" onSubmit={e=>{e.preventDefault();if(open)m.mutate()}}>
+ return <Panel title="提交代码"><ErrorInfo error={(open?catalog.error:null)||langs.error||m.error}/><form className="stack" onSubmit={e=>{e.preventDefault();if(open)m.mutate()}}>
  {!open&&<p role="status">当前未开放提交。</p>}
  <fieldset className="stack" disabled={!open}>
  <div className="form-row"><label>题目<select aria-label="提交题目" required value={problem} onChange={e=>setProblem(e.target.value)}><option value="">选择题目</option>{catalog.data?.map(x=><option value={x.id} key={x.id}>{x.label} · {x.name}</option>)}</select></label>
