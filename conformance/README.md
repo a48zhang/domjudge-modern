@@ -63,6 +63,8 @@ DJ_CONTEST_TEST_DATABASE_URL=<已迁移的测试数据库地址> cargo test --lo
 
 已激活、启用开赛时钟的比赛到点即受理，保留裁判手动开赛入口。网页和原版 CLI 共用收件规则：计分截止后、赛事仍处于激活期且允许提交时，提交按迟交记录并进入评测；迟交不计榜。选手默认只见迟交标记，裁判可开启评测结果显示。原生普通列表隐藏迟交，按 ID 仍可读取有权限的提交。用 `conformance/shadow/run-native-late-intake.sh` 在无网卡客体复现原版 9.0.2 行为：源码原样读回，裁判事件流保留迟交，榜单不变。
 
+队伍打开交题页后若裁判暂停收件，交题显示明确原因。PostgreSQL 与 Axum 用例验证暂停不创建提交、恢复后同一请求可受理；Chromium 验证恢复后重试无需重传源码。
+
 用生产 Vite、实际控制面和隔离 PostgreSQL/S3 运行 `web/tests/live-scheduled-start.spec.ts`，配置原版 CLI `DJ_NATIVE_SUBMIT_PY`；若依赖装在另一 Python 环境，配置 `DJ_NATIVE_SUBMIT_PYTHON`。核对待定和开赛前不可提交、网页无需重载即可到点提交、网页版与 CLI 的迟交、计分不变、按 ID 读取、关闭允许提交后两个入口停止收件。裁判补记结束时保留原定计分截止。
 
 第二轮验收纳入实际 CCS runs 的完成时间与封榜可见性、重判切换后的事件发布，以及 272 条提交（含相同创建时间）的服务端分页。打印代理以真实 HTTP 队列和本地文件核对原始字节；双网关通过真实 iroh 回环验证对新请求的切换。外部中继网络和真实赛场打印机不在这项验收内。
@@ -149,6 +151,8 @@ DJ_PG_URL=<测试数据库地址> cargo test --locked -p domjudge-problems --tes
 原版 BAPCtools 2026.10.0 通过本地 PostgreSQL 与 RustFS 实测题包制作、解题统计和赛事导入。CLI 创建比赛、上传总题册、挂载题目并激活含 2.75 秒时限的题包；总题册以 `application/pdf` 原样读回。运行步骤见 [BAPCtools 验收](clients/bapctools.md)。
 
 题目元数据批量导入通过实际 HTTP 与 PostgreSQL 17 验收：合法批次按序提交题目、挂载关系和事件；末项无效时整批回滚，已有题目不被改写，也不留下新挂载或事件。
+
+私有赛事总题册通过实际 HTTP、PostgreSQL 17 与 RustFS 验收：开赛后本场队伍可在原生接口下载原始字节，赛前、未参赛及匿名请求仍不可见。
 
 
 ### CAS 盘点与停写回收

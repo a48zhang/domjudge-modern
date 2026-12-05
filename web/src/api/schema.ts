@@ -4494,6 +4494,17 @@ export interface operations {
                     };
                 };
             };
+            /** @description Submission is forbidden or intake is temporarily paused (submissions_paused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                    };
+                };
+            };
             /** @description Team submission interval has not elapsed */
             429: {
                 headers: {

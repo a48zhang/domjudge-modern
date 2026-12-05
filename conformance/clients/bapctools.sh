@@ -140,4 +140,5 @@ psql "$DATABASE_URL" -qX -v ON_ERROR_STOP=1 -c "UPDATE teams SET user_id=(SELECT
 "$DJ_BAPC_CORE_BIN" >"$artifacts/core.log" 2>&1 & core_pid=$!
 for _ in {1..40}; do curl -fsS "$DJ_BAPC_CORE/healthz" >/dev/null 2>&1 && break; sleep .1; done
 python "$root/conformance/clients/bapctools-metadata.py" | tee "$artifacts/metadata.log"
+python "$root/conformance/clients/bapctools-problemset.py" | tee "$artifacts/problemset.log"
 python "$root/conformance/clients/bapctools-probe.py" | tee "$artifacts/online.log"

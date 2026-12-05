@@ -110,14 +110,17 @@ pub async fn read_problemset(
     db: &PgPool,
     external: &str,
     staff: bool,
+    member: Option<Uuid>,
 ) -> Result<(String, String), Response> {
     sqlx::query_as(
-        "SELECT problemset_hash,problemset_media_type FROM contests
-         WHERE external_id=$1 AND problemset_hash IS NOT NULL
-           AND ($2 OR (public AND start_time_enabled AND start_time<=now()))",
+        "SELECT c.problemset_hash,c.problemset_media_type FROM contests c
+         WHERE c.external_id=$1 AND c.problemset_hash IS NOT NULL
+           AND ($2 OR (c.browsing_open AND c.start_time_enabled AND c.start_time<=now()
+                AND (c.public OR EXISTS(SELECT FROM teams WHERE contest_id=c.id AND user_id=$3))))",
     )
     .bind(external)
     .bind(staff)
+    .bind(member)
     .fetch_one(db)
     .await
     .map_err(|e| Error::from(e).into_response())

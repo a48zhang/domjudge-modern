@@ -178,6 +178,33 @@ async fn submission_through_two_runner_leases_and_staged_rejudge() {
     let id = Uuid::now_v7();
     let submission = json!({"id":id,"contest_id":CONTEST,"problem_id":PROBLEM,"language_id":LANGUAGE,
         "files":[{"name":"solution.cpp","sha256":data["sha256"]}]});
+    sqlx::query("UPDATE contests SET submission_enabled=false WHERE id=$1")
+        .bind(CONTEST)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/api/judging/submissions",
+            (TEAM, Role::Team),
+            Some(submission.clone())
+        )
+        .await,
+        (StatusCode::FORBIDDEN, json!({"error":"submissions_paused"}))
+    );
+    let admitted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM submissions WHERE id=$1)")
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!admitted);
+    sqlx::query("UPDATE contests SET submission_enabled=true WHERE id=$1")
+        .bind(CONTEST)
+        .execute(&db)
+        .await
+        .unwrap();
     let (code, body) = request(
         &app,
         Method::POST,

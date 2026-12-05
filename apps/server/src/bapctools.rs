@@ -230,7 +230,8 @@ async fn problemset(
     let staff = [Role::Admin, Role::Jury, Role::ApiReader]
         .into_iter()
         .any(|role| auth.has(role));
-    let (hash, media_type) = legacy_import::read_problemset(&state.pool, &cid, staff).await?;
+    let member = if auth.has(Role::Team) { auth.user_id } else { None };
+    let (hash, media_type) = legacy_import::read_problemset(&state.pool, &cid, staff, member).await?;
     let bytes = state
         .packages
         .read_blob(&hash)

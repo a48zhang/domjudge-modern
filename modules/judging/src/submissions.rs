@@ -512,7 +512,7 @@ struct SubmissionError {
     error: String,
 }
 
-#[utoipa::path(post, path = "/api/judging/submissions", request_body = Submission, responses((status = 201, description = "Judging request completed", body = Object), (status = 400, description = "Invalid submission, including entry_point_required if the problem has no driver and the language needs an entry point", body = inline(SubmissionError)), (status = 429, description = "Team submission interval has not elapsed")))]
+#[utoipa::path(post, path = "/api/judging/submissions", request_body = Submission, responses((status = 201, description = "Judging request completed", body = Object), (status = 400, description = "Invalid submission, including entry_point_required if the problem has no driver and the language needs an entry point", body = inline(SubmissionError)), (status = 403, description = "Submission is forbidden or intake is temporarily paused (submissions_paused)", body = inline(SubmissionError)), (status = 429, description = "Team submission interval has not elapsed")))]
 pub async fn accept(
     State(app): State<App>,
     Extension(auth): Extension<AuthContext>,
@@ -524,7 +524,7 @@ pub async fn accept(
     }
     match admit(&app, user, input).await? {
         Receipt::Accepted(status, row) => Ok((status, Json(row)).into_response()),
-        Receipt::Paused => Err(FORBIDDEN),
+        Receipt::Paused => Err(Error(StatusCode::FORBIDDEN, "submissions_paused")),
     }
 }
 

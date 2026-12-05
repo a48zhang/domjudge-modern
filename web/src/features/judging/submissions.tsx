@@ -39,6 +39,8 @@ function ContestSubmissionForm({id,open}:{id:string;open:boolean}){
   const response=await api.POST('/api/judging/submissions',{body:{id:submission.current.id,contest_id:id,problem_id:problem,language_id:language,entry_point:entry||undefined,files:uploaded}})
   if(response.error?.error==='entry_point_required')
    throw new Error('这道题需要填写入口点。')
+  if(response.error?.error==='submissions_paused')
+   throw new Error('裁判已暂停接收提交，恢复后可重试。')
   return get(response)
  },onSuccess:async()=>{submission.current=undefined;upload.current=undefined;setFiles([]);if(fileInput.current)fileInput.current.value='';await client.invalidateQueries({queryKey:['judging','submissions']})}})
  return <Panel title="提交代码"><ErrorInfo error={(open?catalog.error:null)||langs.error||m.error}/><form className="stack" onSubmit={e=>{e.preventDefault();if(open)m.mutate()}}>
