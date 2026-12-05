@@ -4483,6 +4483,17 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description Invalid submission, including entry_point_required if the problem has no driver and the language needs an entry point */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                    };
+                };
+            };
             /** @description Team submission interval has not elapsed */
             429: {
                 headers: {

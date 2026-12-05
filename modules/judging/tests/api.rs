@@ -52,6 +52,89 @@ async fn request(
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database with all workspace migrations applied"]
+async fn team_java_entry_point_is_required_only_without_package_driver() {
+    let db = PgPool::connect(&std::env::var("DJ_JUDGING_TEST_URL").unwrap())
+        .await
+        .unwrap();
+    let seeded = include_str!("leases.sql")
+        .split_once("BEGIN;")
+        .unwrap()
+        .1
+        .split_once("INSERT INTO submissions")
+        .unwrap()
+        .0;
+    sqlx::raw_sql(seeded).execute(&db).await.unwrap();
+    sqlx::raw_sql(r#"
+      INSERT INTO contests(id,external_id,name,lifecycle,start_time,start_time_enabled) VALUES('10000000-0000-7000-8000-000000000004','fixture','Fixture','active',now()-interval '1 minute',true);
+      INSERT INTO teams(id,contest_id,user_id,external_id,name) VALUES('10000000-0000-7000-8000-000000000005','10000000-0000-7000-8000-000000000004','10000000-0000-7000-8000-000000000003','t','Team');
+      INSERT INTO contest_problems(contest_id,problem_id,short_name) VALUES('10000000-0000-7000-8000-000000000004','30000000-0000-7000-8000-000000000001','A');
+      UPDATE problem_versions SET testcases='[{"id":"a","input":{"sha256":"a"},"answer":{"sha256":"b"}}]';
+      UPDATE problems SET active_version_id='30000000-0000-7000-8000-000000000002';
+      UPDATE languages SET name='Java',extensions=ARRAY['java'],entry_point_required=true,compile_exec_hash=repeat('c',64);
+    "#).execute(&db).await.unwrap();
+    let store = Arc::new(InMemory::new());
+    let manifest = Path::from("blobs/sha256/fixture");
+    store.put(&manifest, "{}".into()).await.unwrap();
+    let app = domjudge_judging::router_with_store(db.clone(), store.clone());
+    let upload = app
+        .clone()
+        .oneshot(
+            Request::post("/api/judging/source")
+                .extension(AuthContext {
+                    user_id: Some(TEAM),
+                    roles: vec![Role::Team],
+                })
+                .body(Body::from(
+                    "public class Solution { public static void main(String[] args) {} }",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::CREATED);
+    let source: Value =
+        serde_json::from_slice(&to_bytes(upload.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let submit = |entry: Option<&str>| {
+        let mut payload = json!({"contest_id":CONTEST,"problem_id":PROBLEM,"language_id":LANGUAGE,
+            "files":[{"name":"Solution.java","sha256":source["sha256"]}]});
+        if let Some(entry) = entry {
+            payload["entry_point"] = json!(entry);
+        }
+        request(
+            &app,
+            Method::POST,
+            "/api/judging/submissions",
+            (TEAM, Role::Team),
+            Some(payload),
+        )
+    };
+
+    let (status, body) = submit(None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error":"entry_point_required"}));
+    let (status, body) = submit(Some("Solution")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let driver = json!({"files":[{"path":"include/java/Main.java","sha256":"d".repeat(64)}]});
+    store
+        .put(&manifest, driver.to_string().into())
+        .await
+        .unwrap();
+    let (status, body) = submit(None).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let compile: Value = sqlx::query_scalar(
+        "SELECT t.payload FROM submissions s JOIN judge_tasks t ON s.active_judging_id=t.judging_id
+         WHERE s.id=$1 AND t.kind='compile'",
+    )
+    .bind(body["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(compile["command"][1], "ENTRY_POINT=Main");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database with all workspace migrations applied"]
 async fn submission_through_two_runner_leases_and_staged_rejudge() {
     let db =
         PgPool::connect(&std::env::var("DJ_JUDGING_TEST_URL").expect("disposable test database"))

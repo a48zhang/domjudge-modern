@@ -147,7 +147,7 @@ fn build_work(
     }
     let main = files.first().map(|f| f.name.as_str()).ok_or(BAD)?;
     if driver.is_none() && data.entry_point_required && entry.is_none_or(str::is_empty) {
-        return Err(BAD);
+        return Err(Error(StatusCode::BAD_REQUEST, "entry_point_required"));
     }
     let configured_archive = digest(&data.compile_exec_hash);
     // Language extensions come from the operator-managed catalog, not the submission filenames.
@@ -506,7 +506,13 @@ enum Receipt {
     Paused,
 }
 
-#[utoipa::path(post, path = "/api/judging/submissions", request_body = Submission, responses((status = 201, description = "Judging request completed", body = Object), (status = 429, description = "Team submission interval has not elapsed")))]
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+struct SubmissionError {
+    error: String,
+}
+
+#[utoipa::path(post, path = "/api/judging/submissions", request_body = Submission, responses((status = 201, description = "Judging request completed", body = Object), (status = 400, description = "Invalid submission, including entry_point_required if the problem has no driver and the language needs an entry point", body = inline(SubmissionError)), (status = 429, description = "Team submission interval has not elapsed")))]
 pub async fn accept(
     State(app): State<App>,
     Extension(auth): Extension<AuthContext>,
@@ -744,7 +750,11 @@ pub async fn native_submit(
             files: sources,
         },
     )
-    .await?;
+    .await
+    .map_err(|err| match err {
+        Error(StatusCode::BAD_REQUEST, "entry_point_required") => BAD,
+        err => err,
+    })?;
     Ok(match result {
         Receipt::Accepted(_, row) => {
             Json(json!({"id":row["id"],"time":row["created_at"]})).into_response()

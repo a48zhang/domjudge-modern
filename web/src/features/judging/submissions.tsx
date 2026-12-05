@@ -31,14 +31,17 @@ function ContestSubmissionForm({id,open}:{id:string;open:boolean}){
   const uploaded=await Promise.all(files.map(async f=>{const out=await raw<{sha256:string}>('/api/judging/source',{method:'POST',body:f,headers:{'Content-Type':'application/octet-stream'}});return {name:f.name,sha256:out.sha256}}))
   const fingerprint=JSON.stringify([id,problem,language,entry,uploaded])
   if(submission.current?.fingerprint!==fingerprint)submission.current={fingerprint,id:uuidv7()}
-  return get(await api.POST('/api/judging/submissions',{body:{id:submission.current.id,contest_id:id,problem_id:problem,language_id:language,entry_point:entry||undefined,files:uploaded}}))
+  const response=await api.POST('/api/judging/submissions',{body:{id:submission.current.id,contest_id:id,problem_id:problem,language_id:language,entry_point:entry||undefined,files:uploaded}})
+  if(response.error?.error==='entry_point_required')
+   throw new Error('这道题需要填写入口点。')
+  return get(response)
  },onSuccess:async()=>{submission.current=undefined;setFiles([]);if(fileInput.current)fileInput.current.value='';await client.invalidateQueries({queryKey:['judging','submissions']})}})
  return <Panel title="提交代码"><ErrorInfo error={(open?catalog.error:null)||langs.error||m.error}/><form className="stack" onSubmit={e=>{e.preventDefault();if(open)m.mutate()}}>
  {!open&&<p role="status">当前未开放提交。</p>}
  <fieldset className="stack" disabled={!open}>
  <div className="form-row"><label>题目<select aria-label="提交题目" required value={problem} onChange={e=>setProblem(e.target.value)}><option value="">选择题目</option>{catalog.data?.map(x=><option value={x.id} key={x.id}>{x.label} · {x.name}</option>)}</select></label>
  <label>语言<select required value={language} onChange={e=>setLanguage(e.target.value)}><option value="">选择语言</option>{langs.data?.filter(x=>x.allow_submit!==false).map(x=><option value={str(x.id)} key={str(x.id)}>{str(x.name)}</option>)}</select></label>
- <label>入口点<Input value={entry} onChange={e=>setEntry(e.target.value)} required={langs.data?.some(x=>x.id===language&&x.entry_point_required===true)}/></label></div>
+ <label>入口点<Input value={entry} onChange={e=>setEntry(e.target.value)}/></label></div>
  <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(open)choose(Array.from(e.dataTransfer.files))}}>
   源码文件，可多选或拖放<input className="input" ref={fileInput} type="file" multiple onChange={e=>choose(Array.from(e.target.files??[]))}/>
   {files.length>0&&<span>{files.map(f=>f.name).join('、')}</span>}
